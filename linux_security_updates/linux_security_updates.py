@@ -12,7 +12,7 @@ from datetime import datetime
 PLUGIN_VERSION=1
 HEARTBEAT=True
 METRICS_UNITS={}
-timeout=5
+timeout=10
 
 class security_update_check:            
 
