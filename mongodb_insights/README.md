@@ -74,6 +74,10 @@ The agent will automatically execute the plugin within five minutes and send per
 
 To see the mongodb_insights monitor in the Site24x7's web client, login Site24x7 with your account, navigate to Server tab -> Plugin Integration -> list of plugin monitors -> user can check the mongodb_insights monitor.
 
+The plugin pushes long running and slow query data to AppLogs, and the data shown in monitoring is based on this AppLogs data.
+
+> **Note:** This plugin supports only one instance per server. Multiple plugin instances on the same server are not supported.
+
 ### Performance Metrics
 
 Name		        			| Description
@@ -127,6 +131,7 @@ Name		        				| Description
 **CollScan Efficiency Top 10**				| Table of the top 10 collection-scan queries by duration, with docs examined vs. docs returned.
 **IXScan Docs Examined by DB**				| Bar chart of total documents examined, grouped by database, for index-scan queries.
 **IXScan Efficiency Top 10**				| Table of the top 10 index-scan queries by duration, with docs examined vs. docs returned.
+
 
 ## Sample Images
 <img width="1646" height="977" alt="image" src="https://github.com/user-attachments/assets/f6fb5df9-dc2c-4597-b3f2-473cb791dfcb" />
