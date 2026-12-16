@@ -25,12 +25,12 @@ import time
 import urllib.request
 import zlib
 
-PLUGIN_VERSION = 2          # bump by 1 whenever the attribute set changes (Site24x7 requirement)
+PLUGIN_VERSION = 1          # bump by 1 whenever the attribute set changes (Site24x7 requirement)
 HEARTBEAT = "true"
 
 HOST = "localhost"
 PROMETHEUS_PORT = 9180
-TIMEOUT = 45
+TIMEOUT = 120
 
 # Headline metrics kept out of every tab's tablist: Site24x7 shows unlisted attributes on the Summary tab.
 SUMMARY = (
@@ -366,4 +366,4 @@ if __name__ == "__main__":
     a = ap.parse_args()
     HOST, PROMETHEUS_PORT, TIMEOUT = a.host, a.prometheus_port, int(a.timeout)
     
-    print(json.dumps(collect(), indent=4, sort_keys=True))
+    print(json.dumps(collect(), sort_keys=True))

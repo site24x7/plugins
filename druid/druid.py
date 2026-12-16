@@ -29,7 +29,7 @@ import time
 import urllib.request
 from datetime import datetime, timedelta, timezone
 
-PLUGIN_VERSION = 2          # bump by 1 whenever the attribute set changes
+PLUGIN_VERSION = 1          # bump by 1 whenever the attribute set changes
 HEARTBEAT = "true"
 
 HOST = "localhost"
@@ -38,7 +38,7 @@ SCHEME = "http"
 USERNAME = ""
 PASSWORD = ""
 VERIFY_SSL = True
-TIMEOUT = 30
+TIMEOUT = 120
 TASK_WINDOW_HOURS = 24      # window of the *_24h task counters; keep in sync with the attribute names
 
 # Headline attributes kept out of every tab's tablist: Site24x7 shows unlisted attributes on the Summary tab.
@@ -414,4 +414,4 @@ if __name__ == "__main__":
     HOST, PORT, SCHEME, USERNAME, PASSWORD = a.host, a.port, a.scheme, a.username, a.password
     VERIFY_SSL, TIMEOUT = str(a.verify_ssl).lower() != "false", int(a.timeout)
 
-    print(json.dumps(collect(), indent=4, sort_keys=True))
+    print(json.dumps(collect(), sort_keys=True))
