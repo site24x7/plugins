@@ -2,6 +2,7 @@
 import json
 import time
 import os
+import sys
 import logging
 from logging.handlers import RotatingFileHandler
 import socket
@@ -14,7 +15,7 @@ from requests.auth import HTTPBasicAuth
 urllib3.disable_warnings()
 warnings.filterwarnings("ignore")
 
-PLUGIN_VERSION = 1
+PLUGIN_VERSION = 2
 HEARTBEAT = True
 
 ELASTICSEARCH_SLOW_LOG_LOG_TYPE_NAME = "Elasticsearch Slow Log"
@@ -51,7 +52,19 @@ METRICS_UNITS = {
     "Total store size": "bytes",
 }
 
-script_directory = os.path.dirname(os.path.abspath(__file__))
+# ---- Windows packaged build (.exe) checkpoint ---------------------------------
+# PyInstaller sets sys.frozen only inside the Windows elasticsearch.exe.
+# On Linux, or when this .py is run with Python, FROZEN is False and
+# script_directory is calculated exactly as before.
+FROZEN = getattr(sys, "frozen", False)
+
+if FROZEN:
+    # The .exe runs from a temporary folder; keep counter.json and the log next to elasticsearch.exe.
+    script_directory = os.path.dirname(os.path.abspath(sys.executable))
+else:
+    # Original behaviour (Linux / Python).
+    script_directory = os.path.dirname(os.path.abspath(__file__))
+# -------------------------------------------------------------------------------
 counterFilePath = os.path.join(script_directory, "counter.json")
 
 # --- plugin execution logging (separate from Elasticsearch's own slow log,
@@ -866,8 +879,8 @@ def run(param):
 
     return result
 
-
 if __name__ == "__main__":
+
     hostname = "localhost"
     port = "9200"
     username = None

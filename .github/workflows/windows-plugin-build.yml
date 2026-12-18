@@ -1,0 +1,376 @@
+name: Windows plugin packages
+
+on:
+  push:
+    branches: [master,github_actions]
+    paths:
+      - "*/*.py"
+      - "*/*.pyz"
+      - "*/windows/**"
+      - ".github/workflows/windows-plugin-build.yml"
+  pull_request:
+    paths:
+      - "*/*.py"
+      - "*/*.pyz"
+      - "*/windows/**"
+      - ".github/workflows/windows-plugin-build.yml"
+  workflow_dispatch:
+    inputs:
+      plugin:
+        description: "Plugin to build (leave empty to build ALL Windows plugins)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+# Never run two builds of the same branch at the same time
+concurrency:
+  group: windows-plugins-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  # ---------- Shared by ALL plugins ----------
+  PYTHON_VERSION: "3.13"
+  PYINSTALLER_VERSION: "6.16.0"
+
+  # ---------- Windows plugin list: ONE entry per plugin ----------
+  # name                 = plugin folder name (exact)
+  # script               = the plugin's .py file (the SAME file Linux uses - never copied or changed here)
+  # wrapper              = (optional) "bat" (default) or "ps1". Use "ps1" when the plugin output is over
+  #                        (or close to) 4 KB; the .cfg must then contain redirect_output="1"
+  # python               = (optional) Python version for this plugin (default: PYTHON_VERSION)
+  # packages             = pip packages with exact versions, space separated ("" if none)
+  # test_args            = key=value arguments for the smoke test; point at port 1 (no server needed)
+  # extra_args           = (optional) extra PyInstaller options, space separated.
+  #                        Use {plugin_dir} for the plugin folder, e.g. --add-data {plugin_dir}/file.pyz;.
+  # scan_pyz             = (optional) a bundled .pyz in the plugin folder; the built-in modules it uses
+  #                        are found automatically and added to the exe
+  # fail_if_msg_contains = (optional) text that must NOT appear in the test output "msg"
+  PLUGINS: |
+    [
+      {
+        "name": "elasticsearch",
+        "script": "elasticsearch.py",
+        "wrapper": "ps1",
+        "packages": "requests==2.32.5 urllib3==2.5.0",
+        "test_args": "host=127.0.0.1 port=1 ssl_option=false elasticsearch_slow_log_enabled=False cafile=None"
+      },
+      {
+        "name": "tomcat",
+        "script": "tomcat.py",
+        "wrapper": "ps1",
+        "packages": "",
+        "test_args": "host=127.0.0.1 port=1 username=x password=x tomcat_access_logs_enabled=False"
+      },
+      {
+        "name": "apache",
+        "script": "apache.py",
+        "packages": "",
+        "test_args": "url=http://127.0.0.1:1/server-status?auto apache_access_logs_enabled=False"
+      },
+      {
+        "name": "nginx",
+        "script": "nginx.py",
+        "packages": "",
+        "test_args": "nginx_status_url=http://127.0.0.1:1/nginx_status nginx_access_logs_enabled=False nginx_error_logs_enabled=False"
+      },
+      {
+        "name": "rabbitmq",
+        "script": "rabbitmq.py",
+        "wrapper": "ps1",
+        "packages": "requests==2.32.5 urllib3==2.5.0",
+        "test_args": "host=127.0.0.1 port=1 username=x password=x ssl=false insecure=false"
+      },
+      {
+        "name": "redis",
+        "script": "redis.py",
+        "wrapper": "ps1",
+        "python": "3.11",
+        "packages": "",
+        "test_args": "host=127.0.0.1 port=1 password=x redis_logs_enabled=false",
+        "extra_args": "--add-data {plugin_dir}/remote_module.pyz;.",
+        "scan_pyz": "remote_module.pyz",
+        "fail_if_msg_contains": "remote_module"
+      }
+    ]
+
+jobs:
+  # ===============================================================
+  # Job 1: decide which plugins to BUILD and which to COMMIT.
+  # Only plugin NAMES are passed on (GitHub drops job outputs that might contain secrets).
+  # ===============================================================
+  select:
+    name: Find plugins to build
+    runs-on: ubuntu-latest
+    outputs:
+      plugins: ${{ steps.pick.outputs.plugins }}
+      commit: ${{ steps.pick.outputs.commit }}
+      count: ${{ steps.pick.outputs.count }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - id: pick
+        shell: bash
+        env:
+          EVENT: ${{ github.event_name }}
+          INPUT_PLUGIN: ${{ github.event.inputs.plugin }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          all=$(jq -r '.[].name' <<< "$PLUGINS")          # also fails here if the list is not valid JSON
+          echo "Windows plugins in the list: $(echo $all)"
+
+          if [ "$EVENT" = "workflow_dispatch" ]; then
+            if [ -n "$INPUT_PLUGIN" ]; then
+              if ! grep -qx "$INPUT_PLUGIN" <<< "$all"; then
+                echo "::error::'$INPUT_PLUGIN' is not in the PLUGINS list"; exit 1
+              fi
+              build="$INPUT_PLUGIN"
+            else
+              build="$all"
+            fi
+            commit="$build"                                # manual run: commit what we build
+          else
+            if [ "$EVENT" = "pull_request" ]; then base="$PR_BASE"; else base="$PUSH_BEFORE"; fi
+            if [ -z "$base" ] || ! git cat-file -e "$base^{commit}" 2>/dev/null; then
+              build="$all"; commit="$all"
+            else
+              changed=$(git diff --name-only "$base" HEAD)
+              # Only these changes matter: <plugin>/*.py, <plugin>/*.pyz, <plugin>/windows/*
+              relevant=$(grep -E '^[^/]+/([^/]+\.(py|pyz)|windows/.+)$' <<< "$changed" || true)
+              commit=$(cut -d/ -f1 <<< "$relevant" | sort -u | grep -Fx -f <(printf '%s\n' $all) || true)
+              if grep -qx '.github/workflows/windows-plugin-build.yml' <<< "$changed"; then
+                build="$all"; commit="$all"                # workflow changed: rebuild and commit everything
+              else
+                build="$commit"
+              fi
+            fi
+          fi
+
+          plugins_json=$(printf '%s\n' $build | jq -R 'select(length>0)' | jq -cs '.')
+          count=$(jq 'length' <<< "$plugins_json")
+          commit_list=$(echo $commit)
+          echo "Plugins to build: $plugins_json"
+          echo "Plugins whose metric.exe is committed after merge: $commit_list"
+          echo "plugins=$plugins_json" >> "$GITHUB_OUTPUT"
+          echo "commit=$commit_list" >> "$GITHUB_OUTPUT"
+          echo "count=$count" >> "$GITHUB_OUTPUT"
+
+  # ===============================================================
+  # Job 2: build, test, upload and (after merge) commit each plugin
+  # ===============================================================
+  build:
+    name: Build ${{ matrix.plugin }}
+    needs: select
+    if: needs.select.outputs.count != '0'
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        plugin: ${{ fromJSON(needs.select.outputs.plugins) }}
+    env:
+      COMMIT_LIST: ${{ needs.select.outputs.commit }}
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: ${{ matrix.plugin }}/windows
+
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v4
+
+      # Read this plugin's settings from the PLUGINS list and make them available
+      # to the next steps as P_* environment variables.
+      - name: Load plugin settings
+        working-directory: .
+        run: |
+          $n = "${{ matrix.plugin }}"
+          $p = ($env:PLUGINS | ConvertFrom-Json) | Where-Object { $_.name -eq $n }
+          if (-not $p) { throw "'$n' is not in the PLUGINS list" }
+          function Get-Val($value, $default) { if ($null -ne $value -and "$value" -ne "") { "$value" } else { $default } }
+          $commit = if ((" " + $env:COMMIT_LIST + " ") -like "* $n *") { "true" } else { "false" }
+          @(
+            "P_SCRIPT=$($p.script)"
+            "P_WRAPPER=$(Get-Val $p.wrapper 'bat')"
+            "P_PYTHON=$(Get-Val $p.python $env:PYTHON_VERSION)"
+            "P_PACKAGES=$(Get-Val $p.packages '')"
+            "P_TEST_ARGS=$(Get-Val $p.test_args '')"
+            "P_EXTRA_ARGS=$(Get-Val $p.extra_args '')"
+            "P_SCAN_PYZ=$(Get-Val $p.scan_pyz '')"
+            "P_FAIL_IF=$(Get-Val $p.fail_if_msg_contains '')"
+            "P_COMMIT=$commit"
+          ) | Add-Content $env:GITHUB_ENV
+          Write-Host "Settings for $n loaded (commit after merge: $commit)"
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.P_PYTHON }}
+
+      - name: Check plugin files
+        run: |
+          python --version
+          $n = "${{ matrix.plugin }}"
+          $w = "$env:P_WRAPPER"
+          if (-not (Test-Path "..\$env:P_SCRIPT")) { throw "..\$env:P_SCRIPT not found" }
+          if (-not (Test-Path "$n.$w")) { throw "$n/windows/$n.$w not found" }
+          if (-not (Test-Path "$n.cfg")) { throw "$n/windows/$n.cfg not found" }
+          if ($w -eq "ps1" -and -not (Select-String -Path "$n.cfg" -Pattern 'redirect_output\s*=\s*"1"' -Quiet)) {
+            throw "$n uses a .ps1 wrapper, so $n.cfg must contain [global_configurations] redirect_output=""1"""
+          }
+          Write-Host "Plugin     : $n"
+          Write-Host "Wrapper    : $w"
+          Write-Host "Script     : $env:P_SCRIPT"
+          Write-Host "Packages   : $env:P_PACKAGES"
+          Write-Host "Test args  : $env:P_TEST_ARGS"
+          Write-Host "Extra args : $env:P_EXTRA_ARGS"
+          Write-Host "Commit     : $env:P_COMMIT"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install "pyinstaller==$env:PYINSTALLER_VERSION"
+          $pkgs = "$env:P_PACKAGES".Split(' ', [StringSplitOptions]::RemoveEmptyEntries)
+          if ($pkgs.Count -gt 0) { pip install @pkgs }
+          pip list
+
+      # Runs inside metric.exe BEFORE the plugin: converts the agent's key=value
+      # arguments to --key=value (one argument each, so values with '=' or empty values
+      # stay intact). Values that follow an option are left alone. The .py is not changed.
+      - name: Create agent-arguments runtime hook
+        run: |
+          @'
+          import sys
+          _converted = []
+          _expect_value = False
+          for _arg in sys.argv[1:]:
+              if _expect_value:
+                  _converted.append(_arg)
+                  _expect_value = False
+              elif _arg.startswith("-"):
+                  _converted.append(_arg)
+                  _expect_value = "=" not in _arg
+              elif "=" in _arg:
+                  _key, _value = _arg.split("=", 1)
+                  _converted.append("--" + _key.strip() + "=" + _value)
+              else:
+                  _converted.append(_arg)
+          sys.argv[1:] = _converted
+          '@ | Set-Content "$env:RUNNER_TEMP\agent_args_hook.py" -Encoding utf8
+          Get-Content "$env:RUNNER_TEMP\agent_args_hook.py"
+
+      # Only for plugins that bundle a .pyz (e.g. redis): PyInstaller cannot look inside it,
+      # so list the built-in Python modules it uses and add them to the exe.
+      - name: Find modules used inside a bundled .pyz
+        if: env.P_SCAN_PYZ != ''
+        run: |
+          @'
+          import re, sys, zipfile
+          z = zipfile.ZipFile(sys.argv[1])
+          found = set()
+          for name in z.namelist():
+              if not name.endswith(".py") or name.startswith("tests/") or name == "setup.py":
+                  continue
+              text = z.read(name).decode("utf-8", "ignore")
+              found.update(re.findall(r"^\s*from\s+([\w\.]+)\s+import", text, re.M))
+              for group in re.findall(r"^\s*import\s+([\w\., ]+)", text, re.M):
+                  for part in group.split(","):
+                      found.add(part.strip().split(" ")[0])
+          std = sys.stdlib_module_names
+          mods = sorted(m for m in found if m and not m.startswith(".")
+                        and m.split(".")[0] in std and m.split(".")[0] not in ("builtins", "sys"))
+          print(" ".join(mods))
+          '@ | Set-Content "$env:RUNNER_TEMP\find_imports.py" -Encoding utf8
+          $mods = python "$env:RUNNER_TEMP\find_imports.py" "..\$env:P_SCAN_PYZ"
+          Write-Host "Built-in modules used inside $env:P_SCAN_PYZ : $mods"
+          $mods | Set-Content "$env:RUNNER_TEMP\${{ matrix.plugin }}_hidden.txt"
+
+      # Same PyInstaller settings for every plugin. Build files go to a temp folder,
+      # so the plugin's windows folder stays clean.
+      - name: Build metric.exe
+        run: |
+          $pluginDir = (Resolve-Path ..).Path.Replace('\', '/')
+          $extra = @("$env:P_EXTRA_ARGS".Replace('{plugin_dir}', $pluginDir) -split '\s+' | Where-Object { $_ })
+          $hiddenFile = "$env:RUNNER_TEMP\${{ matrix.plugin }}_hidden.txt"
+          if (Test-Path $hiddenFile) {
+            foreach ($m in ((Get-Content $hiddenFile -Raw) -split '\s+' | Where-Object { $_ })) { $extra += @("--hidden-import", $m) }
+          }
+          Write-Host "Extra PyInstaller options: $($extra -join ' ')"
+          $out = "$env:RUNNER_TEMP\${{ matrix.plugin }}"
+          pyinstaller "..\$env:P_SCRIPT" --onefile --console --noupx --name metric `
+            --runtime-hook "$env:RUNNER_TEMP\agent_args_hook.py" `
+            --distpath "$out\dist" --workpath "$out\build" --specpath "$out\spec" `
+            --clean --noconfirm @extra
+          if (-not (Test-Path "$out\dist\metric.exe")) { throw "metric.exe was not created" }
+
+      - name: Test metric.exe
+        run: |
+          $exe = "$env:RUNNER_TEMP\${{ matrix.plugin }}\dist\metric.exe"
+          $testArgs = "$env:P_TEST_ARGS".Split(' ', [StringSplitOptions]::RemoveEmptyEntries)
+          $out = & $exe @testArgs
+          try { $json = ($out -join "`n") | ConvertFrom-Json }
+          catch { throw "Output is not valid JSON:`n$out" }
+          if (-not $json.plugin_version) { throw "plugin_version missing in output" }
+          if ("$($json.msg)" -match 'No module named|ModuleNotFoundError|ImportError') { throw "Something is missing inside the exe: $($json.msg)" }
+          $bad = "$env:P_FAIL_IF"
+          if ($bad -and "$($json.msg)" -match [regex]::Escape($bad)) { throw "Test message contains '$bad': $($json.msg)" }
+          Write-Host "OK - plugin_version=$($json.plugin_version) status=$($json.status) msg=$($json.msg)"
+          $global:LASTEXITCODE = 0
+
+      - name: Place metric.exe and check the folder has only 3 files
+        run: |
+          $n = "${{ matrix.plugin }}"
+          $w = "$env:P_WRAPPER"
+          Copy-Item "$env:RUNNER_TEMP\$n\dist\metric.exe" .\metric.exe -Force
+          $allowed = @("metric.exe", "$n.$w", "$n.cfg")
+          $unexpected = Get-ChildItem -Force | Where-Object { $allowed -notcontains $_.Name }
+          if ($unexpected) { throw "Only $($allowed -join ', ') may be in $n/windows. Found also: $($unexpected.Name -join ', ')" }
+          Get-ChildItem | Select-Object Name, Length
+
+      - name: Test the agent wrapper (.bat or .ps1)
+        run: |
+          $n = "${{ matrix.plugin }}"
+          $w = "$env:P_WRAPPER"
+          $kv = "$env:P_TEST_ARGS".Split(' ', [StringSplitOptions]::RemoveEmptyEntries)
+          if ($w -eq "ps1") {
+            $psArgs = @(); foreach ($p in $kv) { $k, $v = $p.Split('=', 2); $psArgs += "-$k"; $psArgs += $v }
+            $out = & powershell -NoProfile -ExecutionPolicy Bypass -File ".\$n.ps1" @psArgs
+          } else {
+            $out = & cmd /c ".\$n.bat" @kv
+          }
+          try { $json = ($out -join "`n") | ConvertFrom-Json } catch { throw "Wrapper output is not valid JSON:`n$out" }
+          if (-not $json.plugin_version) { throw "plugin_version missing (via $w wrapper)" }
+          Write-Host "Wrapper $w OK - msg=$($json.msg)"
+          $global:LASTEXITCODE = 0
+
+      - name: Upload plugin files
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.plugin }}-windows-plugin
+          path: |
+            ${{ matrix.plugin }}/windows/metric.exe
+            ${{ matrix.plugin }}/windows/${{ matrix.plugin }}.${{ env.P_WRAPPER }}
+            ${{ matrix.plugin }}/windows/${{ matrix.plugin }}.cfg
+          retention-days: 30
+
+      - name: Commit metric.exe
+        if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && env.P_COMMIT == 'true'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add metric.exe
+          git diff --cached --quiet
+          if ($LASTEXITCODE -eq 0) { Write-Host "metric.exe unchanged - nothing to commit"; exit 0 }
+          git commit -m "${{ matrix.plugin }}: update Windows metric.exe [skip ci]"
+          # Several plugins may commit at the same time -> retry with rebase
+          for ($i = 1; $i -le 3; $i++) {
+            git pull --rebase origin "${{ github.ref_name }}"
+            git push origin "HEAD:${{ github.ref_name }}"
+            if ($LASTEXITCODE -eq 0) { exit 0 }
+            Start-Sleep -Seconds (10 * $i)
+          }
+          throw "Could not push metric.exe after 3 attempts"
