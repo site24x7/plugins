@@ -80,7 +80,7 @@ env:
         "script": "rabbitmq.py",
         "wrapper": "ps1",
         "packages": "requests==2.32.5 urllib3==2.5.0",
-        "test_args": "host=127.0.0.1 port=1 username=x password=x ssl=false insecure=true"
+        "test_args": "host=127.0.0.1 port=1 username=x password=x ssl=false insecure=false"
       },
       {
         "name": "redis",
@@ -144,7 +144,7 @@ jobs:
               relevant=$(grep -E '^[^/]+/([^/]+\.(py|pyz)|windows/.+)$' <<< "$changed" || true)
               commit=$(cut -d/ -f1 <<< "$relevant" | sort -u | grep -Fx -f <(printf '%s\n' $all) || true)
               if grep -qx '.github/workflows/windows-plugin-build.yml' <<< "$changed"; then
-                build="$all"                               # workflow changed: build + test everything
+                build="$all"; commit="$all"                # workflow changed: rebuild and commit everything
               else
                 build="$commit"
               fi
@@ -239,16 +239,24 @@ jobs:
           pip list
 
       # Runs inside metric.exe BEFORE the plugin: converts the agent's key=value
-      # arguments to --key value. The plugin's .py file is not changed.
+      # arguments to --key=value (one argument each, so values with '=' or empty values
+      # stay intact). Values that follow an option are left alone. The .py is not changed.
       - name: Create agent-arguments runtime hook
         run: |
           @'
           import sys
           _converted = []
+          _expect_value = False
           for _arg in sys.argv[1:]:
-              if not _arg.startswith("-") and "=" in _arg:
+              if _expect_value:
+                  _converted.append(_arg)
+                  _expect_value = False
+              elif _arg.startswith("-"):
+                  _converted.append(_arg)
+                  _expect_value = "=" not in _arg
+              elif "=" in _arg:
                   _key, _value = _arg.split("=", 1)
-                  _converted += ["--" + _key.strip(), _value]
+                  _converted.append("--" + _key.strip() + "=" + _value)
               else:
                   _converted.append(_arg)
           sys.argv[1:] = _converted

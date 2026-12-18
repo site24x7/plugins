@@ -879,23 +879,7 @@ def run(param):
 
     return result
 
-def normalize_agent_args(argv):
-    """Used only by the Windows .exe (see FROZEN).
-    The Site24x7 Windows agent passes cfg values to .bat plugins as key=value.
-    Convert them to --key value so argparse understands them.
-    Arguments that already start with '-' are left unchanged."""
-    converted = []
-    for arg in argv:
-        if not arg.startswith("-") and "=" in arg:
-            key, value = arg.split("=", 1)
-            converted.extend(["--" + key.strip(), value])
-        else:
-            converted.append(arg)
-    return converted
-
 if __name__ == "__main__":
-    if FROZEN:# Windows .exe only: convert agent key=value arguments
-        sys.argv[1:] = normalize_agent_args(sys.argv[1:])
 
     hostname = "localhost"
     port = "9200"
