@@ -2,7 +2,7 @@ name: Windows plugin packages
 
 on:
   push:
-    branches: [master]
+    branches: [master,github_actions]
     paths:
       - "*/*.py"
       - "*/*.pyz"
